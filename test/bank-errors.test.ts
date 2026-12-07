@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -24,6 +24,15 @@ type Reply = { status: number; body: unknown; headers?: Record<string, string> }
 /** What the stub answers, by "METHOD /path-prefix": a reply, or a function that does something first. Every request made is recorded in `calls`. */
 let replies: Record<string, Reply | (() => Reply)> = {};
 let calls: string[] = [];
+// These independent scenarios reuse the same mock account UID. Advance the
+// clock between scenarios so the real in-memory cooldown expires naturally.
+const realNow = Date.now;
+let clock = realNow();
+beforeEach(() => {
+  clock += 7 * 3600_000;
+  Date.now = () => clock;
+});
+afterEach(() => { Date.now = realNow; });
 globalThis.fetch = (async (input: URL | string, init?: RequestInit) => {
   const key = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
   calls.push(key);
@@ -115,6 +124,7 @@ test("a rate-limited read leaves the consent alone and says so", async () => {
 
   const listed = JSON.parse((await call("list_accounts", { include_balances: true })).text) as { accounts: Array<{ balance_error?: string }> };
   assert.match(listed.accounts[0]!.balance_error!, /consent is still valid/);
+  assert.deepEqual(calls, ["GET /accounts/u1/balances"], "a repeated balance read during cooldown must not contact the bank");
 
   // Reading across accounts reports the limit per account instead of failing the whole call.
   replies = { "GET /accounts/u1/transactions": { status: 429, body: RATE_LIMIT } };
@@ -162,6 +172,9 @@ test("a third party asking for an attestation learns that the bank could not be 
   connect();
   replies = { "GET /accounts/u1/balances": { status: 429, body: RATE_LIMIT } };
   assert.match((await ask()).text, generic);
+  assert.match((await ask()).text, generic);
+  assert.deepEqual(calls, ["GET /accounts/u1/balances"], "attestation must also respect the cooldown");
+  clock += 6 * 3600_000 + 1000;
   replies = { "GET /accounts/u1/balances": { status: 401, body: { error: "EXPIRED_SESSION" } }, "GET /sessions/s1": { status: 200, body: { status: "EXPIRED" } } };
   assert.match((await ask()).text, generic);
   connect();
