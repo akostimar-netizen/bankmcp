@@ -17,7 +17,7 @@ test("historical fetch and rate limits without contacting a bank", async (t) => 
     process.env.EB_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     process.env.EB_API_BASE = "https://bank.invalid";
     Date.now = () => now;
-    const { eb, EnableBankingError } = await import("../src/enablebanking.ts");
+    const { eb, EnableBankingError, sessionLost } = await import("../src/enablebanking.ts");
     const calls: URL[] = [];
     let response: () => Response = () => Response.json({ transactions: [], continuation_key: "next" });
     globalThis.fetch = async (input, _init) => {
@@ -46,6 +46,8 @@ test("historical fetch and rate limits without contacting a bank", async (t) => 
       response = () => Response.json({ error: "ASPSP_RATE_LIMIT_EXCEEDED" }, { status: 429, headers: { "Retry-After": "120" } });
       await assert.rejects(eb.getTransactionPage("one"), (err: unknown) => err instanceof EnableBankingError && err.rateLimited && !err.consentGone && err.retryAfterSeconds === 120);
       const n = calls.length;
+      assert.equal(await sessionLost("test-session", new EnableBankingError(429, JSON.stringify({ error: "ASPSP_RATE_LIMIT_EXCEEDED" }))), undefined);
+      assert.equal(calls.length, n, "rate limiting must not trigger a consent-status request");
       await assert.rejects(eb.getTransactionPage("one"), (err: unknown) => err instanceof EnableBankingError && err.rateLimited);
       assert.equal(calls.length, n);
       response = () => Response.json({ balances: [] });
