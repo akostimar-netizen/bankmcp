@@ -511,18 +511,19 @@ export function registerTools(server: McpServer, opts: { attestOnly?: boolean } 
         continuation: z.string().optional().describe("Continuation key from a previous call"),
         max_pages: z.number().int().min(1).max(50).default(10).describe("Pages to fetch in one call"),
         include_raw: z.boolean().default(false).describe("Include the bank's raw transaction objects"),
+        strategy: z.enum(["default", "longest"]).default("default").describe("Historical backfill only: longest may consume extra bank calls; from is a hint, to is ignored. Use the same strategy on continuation."),
       },
     },
-    guard(async ({ account, from, to, continuation, max_pages, include_raw }) =>
+    guard(async ({ account, from, to, continuation, max_pages, include_raw, strategy }) =>
       json(
         await withAccount(account, async (a) => {
-          const dateFrom = from ?? daysAgo(30);
-          const dateTo = to ?? isoDate();
+          const dateFrom = from ?? (strategy === "longest" ? undefined : daysAgo(30));
+          const dateTo = strategy === "longest" ? undefined : (to ?? isoDate());
           const fetched = [];
           let key = continuation;
           let pages = 0;
           do {
-            const pageData = await eb.getTransactionPage(a.uid, { dateFrom, dateTo, continuationKey: key });
+            const pageData = await eb.getTransactionPage(a.uid, { dateFrom, dateTo, continuationKey: key, strategy });
             fetched.push(...pageData.transactions);
             key = pageData.continuation_key || undefined;
             pages += 1;
@@ -537,6 +538,11 @@ export function registerTools(server: McpServer, opts: { attestOnly?: boolean } 
             uid: a.uid,
             from: dateFrom,
             to: dateTo,
+            strategy,
+            oldest_returned: all.length ? all[all.length - 1]!.date : null,
+            newest_returned: all.length ? all[0]!.date : null,
+            pagination_complete: !key,
+            history_note: "Pagination completion does not prove that the bank supplied the full requested history.",
             count: all.length,
             total_in: Math.round(inflow * 100) / 100,
             total_out: Math.round(outflow * 100) / 100,
