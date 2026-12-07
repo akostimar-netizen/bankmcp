@@ -104,7 +104,11 @@ export class EnableBankingError extends Error {
       // not JSON: no code
     }
     // Whole seconds only, and at most a week: anything else is not a wait anyone should be told to plan for.
-    if (retryAfter && /^\d{1,6}$/.test(retryAfter.trim()) && Number(retryAfter) <= 7 * 86_400) this.retryAfterSeconds = Number(retryAfter);
+    if (retryAfter) {
+      const header = retryAfter.trim();
+      const seconds = /^\d+$/.test(header) ? Number(header) : Math.ceil((Date.parse(header) - Date.now()) / 1000);
+      if (Number.isFinite(seconds) && seconds >= 0 && seconds <= 7 * 86_400) this.retryAfterSeconds = seconds;
+    }
   }
   /** True when Enable Banking refuses because the application has not been activated yet. */
   get applicationInactive(): boolean {
@@ -185,9 +189,7 @@ async function api<T>(method: string, path: string, body?: unknown, query?: Reco
   if (!res.ok) {
     const err = new EnableBankingError(res.status, text, res.headers.get("retry-after"));
     if (limitedRead && err.rateLimited) {
-      const header = res.headers.get("retry-after");
-      const date = header && !/^\d+$/.test(header.trim()) ? Date.parse(header) : NaN;
-      const seconds = err.retryAfterSeconds ?? (Number.isFinite(date) && date > Date.now() ? Math.ceil((date - Date.now()) / 1000) : BACKGROUND_COOLDOWN_SECONDS);
+      const seconds = err.retryAfterSeconds ?? BACKGROUND_COOLDOWN_SECONDS;
       blockedUntil.set(path, Date.now() + Math.max(1, seconds) * 1000);
     }
     throw err;
@@ -232,7 +234,7 @@ export const eb = {
   getTransactionPage: (accountUid: string, opts: { dateFrom?: string; dateTo?: string; continuationKey?: string; strategy?: "default" | "longest" } = {}) =>
     api<TransactionPage>("GET", `/accounts/${accountUid}/transactions`, undefined, {
       date_from: opts.dateFrom,
-      date_to: opts.dateTo,
+      date_to: opts.strategy === "longest" ? undefined : opts.dateTo,
       continuation_key: opts.continuationKey,
       strategy: opts.strategy === "longest" ? "longest" : undefined,
     }),
