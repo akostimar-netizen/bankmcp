@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 38b266be373cc120aa49559e469a2e16861c640c
+          ref: d06239c4f8e0ac7e1b1b6b9fdfcfbf454abccb35
           persist-credentials: false
       - run: git rev-parse HEAD
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
