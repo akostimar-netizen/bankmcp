@@ -157,7 +157,19 @@ export function makeJwt(now = Math.floor(Date.now() / 1000)): string {
 
 // --- HTTP ---
 
+// Only retry deadlines are stored, not bank data or user identity headers.
+const blockedUntil = new Map<string, number>();
+const BACKGROUND_COOLDOWN_SECONDS = 6 * 3600;
+
 async function api<T>(method: string, path: string, body?: unknown, query?: Record<string, string | undefined>): Promise<T> {
+  const limitedRead = method === "GET" && /^\/accounts\/[^/]+\/(balances|transactions)$/.test(path);
+  if (limitedRead) {
+    const deadline = blockedUntil.get(path);
+    if (deadline !== undefined && deadline > Date.now()) {
+      throw new EnableBankingError(429, JSON.stringify({ error: "ASPSP_RATE_LIMIT_EXCEEDED" }), String(Math.ceil((deadline - Date.now()) / 1000)));
+    }
+    blockedUntil.delete(path);
+  }
   const url = new URL(path, config.apiBase);
   for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== "") url.searchParams.set(k, v);
   const res = await fetch(url, {
@@ -170,7 +182,16 @@ async function api<T>(method: string, path: string, body?: unknown, query?: Reco
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
-  if (!res.ok) throw new EnableBankingError(res.status, text, res.headers.get("retry-after"));
+  if (!res.ok) {
+    const err = new EnableBankingError(res.status, text, res.headers.get("retry-after"));
+    if (limitedRead && err.rateLimited) {
+      const header = res.headers.get("retry-after");
+      const date = header && !/^\d+$/.test(header.trim()) ? Date.parse(header) : NaN;
+      const seconds = err.retryAfterSeconds ?? (Number.isFinite(date) && date > Date.now() ? Math.ceil((date - Date.now()) / 1000) : BACKGROUND_COOLDOWN_SECONDS);
+      blockedUntil.set(path, Date.now() + Math.max(1, seconds) * 1000);
+    }
+    throw err;
+  }
   return (text ? JSON.parse(text) : {}) as T;
 }
 
@@ -208,11 +229,12 @@ export const eb = {
 
   getBalances: async (accountUid: string) => (await api<{ balances: Balance[] }>("GET", `/accounts/${accountUid}/balances`)).balances,
 
-  getTransactionPage: (accountUid: string, opts: { dateFrom?: string; dateTo?: string; continuationKey?: string } = {}) =>
+  getTransactionPage: (accountUid: string, opts: { dateFrom?: string; dateTo?: string; continuationKey?: string; strategy?: "default" | "longest" } = {}) =>
     api<TransactionPage>("GET", `/accounts/${accountUid}/transactions`, undefined, {
       date_from: opts.dateFrom,
       date_to: opts.dateTo,
       continuation_key: opts.continuationKey,
+      strategy: opts.strategy === "longest" ? "longest" : undefined,
     }),
 };
 
